@@ -79,18 +79,18 @@ DEFAULT_THRESHOLDS: Dict[str, float] = {
 latest_state: Dict[str, Any] = {
     "node_id": "NODE_ESP32_01",
     "timestamp": time.time(),
-    "source": "simulated",
+    "source": "waiting_esp32",
     "sensors": {
         "flameDetected": False,
-        "flameStatus": "Clear",
-        "current": 0.48,
-        "currentStatus": "Normal",
-        "healthScore": 98.0,
-        "rulHours": 1450,
+        "flameStatus": "Waiting...",
+        "current": 0.0,
+        "currentStatus": "Waiting...",
+        "healthScore": 100.0,
+        "rulHours": 1500,
         "severityZone": "Zone A (Normal)",
-        "probFlame": 2.0,
-        "probOvercurrent": 1.5,
-        "actionRecommendation": "All 3 hardware channels operating normally",
+        "probFlame": 0.0,
+        "probOvercurrent": 0.0,
+        "actionRecommendation": "Waiting for live ESP32 telemetry (/api/telemetry)...",
     },
     "buzzer": {
         "active": False,
@@ -100,19 +100,19 @@ latest_state: Dict[str, Any] = {
     },
     "thresholds": dict(DEFAULT_THRESHOLDS),
     "cyber": {
-        "packetRate": 42,
+        "packetRate": 0,
         "threatLevel": "SECURE",
-        "classifiedClass": "Normal (Baseline Flow)",
-        "confidence": 99.4,
-        "probDDoS": 0.2,
-        "probSQLi": 0.1,
-        "probMITM": 0.3,
+        "classifiedClass": "Waiting for ESP32",
+        "confidence": 100.0,
+        "probDDoS": 0.0,
+        "probSQLi": 0.0,
+        "probMITM": 0.0,
         "probScan": 0.0,
         "quarantined": False,
     },
     "network": {
-        "rssi": -54,
-        "ip": "10.140.96.x",
+        "rssi": 0,
+        "ip": "Not Connected",
         "uptimeSec": 0,
         "esp32Connected": False,
         "seq": 0,
@@ -470,8 +470,8 @@ def start_mqtt_bridge():
 # ==================== BACKGROUND LOOP ====================
 async def background_telemetry_loop():
     """
-    Streams fallback simulated sensor data only when no live ESP32 has reported
-    within ESP32_LIVE_TIMEOUT_SEC. Preserves real ESP32 readings when connected.
+    Monitors ESP32 liveness. Live Backend mode strictly reports real ESP32
+    telemetry only (never injects simulated sensor values when offline).
     """
     while True:
         await asyncio.sleep(1.0)
@@ -480,23 +480,17 @@ async def background_telemetry_loop():
         latest_state["network"]["esp32Connected"] = esp32_online
 
         if not esp32_online:
-            latest_state["source"] = "simulated"
+            latest_state["source"] = "waiting_esp32"
             latest_state["timestamp"] = now
-            flame_detected = False
-            current = max(0.15, round(0.48 + (np.random.random() - 0.5) * 0.06, 2))
-
-            eval_res = evaluate_sensor_health(
-                flame_detected=flame_detected,
-                current=current,
-                thresholds=latest_state["thresholds"],
+            latest_state["sensors"].update(
+                {
+                    "flameDetected": False,
+                    "flameStatus": "Waiting...",
+                    "current": 0.0,
+                    "currentStatus": "Offline",
+                    "actionRecommendation": "Waiting for live ESP32 telemetry (/api/telemetry)...",
+                }
             )
-            latest_state["sensors"].update(eval_res["sensors"])
-
-            b = latest_state["buzzer"]
-            if b["mode"] not in ("MANUAL_ON", "TEST"):
-                b["active"] = eval_res["alarmTriggered"] and not b["muted"]
-                b["reason"] = eval_res["alarmReason"]
-
             if connected_websockets:
                 await broadcast_telemetry(latest_state)
 

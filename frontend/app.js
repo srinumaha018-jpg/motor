@@ -391,27 +391,47 @@ function updateDashboardUI() {
   document.getElementById('prob-scan').textContent = `${c.probScan.toFixed(1)}%`;
   document.getElementById('bar-scan').style.width = `${c.probScan}%`;
 
-  // 7. ESP32 Network Card & Local IP Web Link
+  // 7. ESP32 Network Card & Local IP Web Link (Top Header + Bottom Footer + Card)
   document.getElementById('esp-ip').textContent = state.network.ip || '0.0.0.0';
   document.getElementById('esp-rssi').textContent = `${state.network.rssi || -60} dBm`;
   const espBadge = document.getElementById('esp-link-badge');
   const espLink = document.getElementById('esp-local-web-link');
+  const headerIpPill = document.getElementById('header-esp-ip-pill');
+  const footerIpEl = document.getElementById('footer-esp-ip');
+
+  const hasValidEspIp =
+    state.network.esp32Connected &&
+    state.network.ip &&
+    state.network.ip !== '0.0.0.0' &&
+    state.network.ip !== 'Not Connected' &&
+    !state.network.ip.endsWith('.x');
 
   if (state.mode === 'live') {
-    if (state.network.esp32Connected && state.network.ip && state.network.ip !== '0.0.0.0') {
+    if (hasValidEspIp) {
+      const espUrl = `http://${state.network.ip}/`;
       espBadge.textContent = 'ESP32: LIVE';
       espBadge.className = 'text-emerald-400 font-mono font-semibold';
-      espLink.href = `http://${state.network.ip}/`;
+      espLink.href = espUrl;
       espLink.classList.remove('hidden');
+
+      headerIpPill.href = espUrl;
+      headerIpPill.textContent = `ESP32 IP: ${state.network.ip} ↗`;
+      headerIpPill.classList.remove('hidden');
+
+      footerIpEl.innerHTML = `ESP32 Local IP: <a href="${espUrl}" target="_blank" class="text-cyan-400 hover:underline">${state.network.ip} ↗</a>`;
     } else {
       espBadge.textContent = 'ESP32: Waiting';
       espBadge.className = 'text-amber-400 font-mono';
       espLink.classList.add('hidden');
+      headerIpPill.classList.add('hidden');
+      footerIpEl.textContent = 'ESP32 Local IP: Waiting for ESP32...';
     }
   } else {
     espBadge.textContent = 'ESP32: Sim';
     espBadge.className = 'text-slate-400 font-mono';
     espLink.classList.add('hidden');
+    headerIpPill.classList.add('hidden');
+    footerIpEl.textContent = 'ESP32 Local IP: Simulation Dataset Mode';
   }
 
   // 8. Critical Banner
@@ -570,22 +590,49 @@ function applyScenario(scenarioName) {
   updateDashboardUI();
 }
 
+// Predetermined motor & Edge-IIoTset fluctuation dataset for Simulation mode
+const SIM_DATASET_TRACE = {
+  normal: [
+    { current: 0.42, packetRate: 38 },
+    { current: 0.46, packetRate: 41 },
+    { current: 0.51, packetRate: 44 },
+    { current: 0.49, packetRate: 40 },
+    { current: 0.55, packetRate: 47 },
+    { current: 0.62, packetRate: 52 },
+    { current: 0.58, packetRate: 46 },
+    { current: 0.47, packetRate: 39 },
+    { current: 0.44, packetRate: 42 },
+    { current: 0.53, packetRate: 45 },
+    { current: 0.68, packetRate: 55 },
+    { current: 0.64, packetRate: 49 },
+    { current: 0.50, packetRate: 43 },
+    { current: 0.45, packetRate: 37 },
+    { current: 0.48, packetRate: 41 },
+    { current: 0.57, packetRate: 48 }
+  ],
+  currentSurge: [3.65, 3.88, 4.12, 4.35, 4.20, 3.95, 4.18, 4.42, 4.10, 3.82]
+};
+let simTraceIndex = 0;
+
 function simulateTick() {
   if (state.mode !== 'simulation') return;
   const s = state.sensors;
 
   if (state.activeScenario === 'normal') {
+    const sample = SIM_DATASET_TRACE.normal[simTraceIndex % SIM_DATASET_TRACE.normal.length];
     s.flameDetected = false;
-    s.current = Math.max(0.2, 0.48 + (Math.random() - 0.5) * 0.06);
+    s.current = sample.current;
+    state.cyber.packetRate = sample.packetRate;
   } else if (state.activeScenario === 'current-surge') {
-    s.current = 4.0 + (Math.random() - 0.5) * 0.3;
+    s.current = SIM_DATASET_TRACE.currentSurge[simTraceIndex % SIM_DATASET_TRACE.currentSurge.length];
   }
+  simTraceIndex++;
 
   evaluateLocalSimHealth();
   pushHistorySample(
     s.current,
     s.flameDetected,
-    Math.max(0, state.cyber.packetRate + (Math.random() - 0.5) * 8)
+    state.cyber.packetRate
   );
   updateDashboardUI();
 }
@@ -764,11 +811,14 @@ function connectToBackendWebSocket() {
         if (payload.cyber) Object.assign(state.cyber, payload.cyber);
         if (payload.network) Object.assign(state.network, payload.network);
 
-        pushHistorySample(
-          state.sensors.current,
-          state.sensors.flameDetected,
-          state.cyber.packetRate
-        );
+        // In Live Backend mode, only plot real ESP32 hardware readings
+        if (payload.source === 'esp32_live') {
+          pushHistorySample(
+            state.sensors.current,
+            state.sensors.flameDetected,
+            state.cyber.packetRate
+          );
+        }
         updateDashboardUI();
       } catch (e) {
         console.error('Error parsing backend payload:', e);

@@ -19,6 +19,7 @@
  */
 
 #include <WiFi.h>
+#include <WiFiClientSecure.h>
 #include <WebServer.h>
 #include <HTTPClient.h>
 #include <ArduinoJson.h>
@@ -46,9 +47,8 @@
 const char* WIFI_SSID     = "Nothing Phone (3a)_2505";
 const char* WIFI_PASSWORD = "praveen DSP";
 
-// Python FastAPI Backend IP (your PC's Wi-Fi IPv4 address) and port
-const char* BACKEND_HOST  = "10.140.96.52";
-const int   BACKEND_PORT  = 8080;
+// Render Cloud Backend URL (HTTPS)
+const char* TELEMETRY_URL = "https://motor-z7gy.onrender.com/api/telemetry";
 const char* NODE_ID       = "NODE_ESP32_01";
 
 #if ENABLE_MQTT
@@ -465,10 +465,12 @@ void connectMqtt() {
 void postTelemetryHttp(const String& jsonPayload) {
   if (WiFi.status() != WL_CONNECTED) return;
 
+  WiFiClientSecure secureClient;
+  secureClient.setInsecure();
+
   HTTPClient http;
-  String url = String("http://") + BACKEND_HOST + ":" + String(BACKEND_PORT) + "/api/telemetry";
-  http.begin(url);
-  http.setTimeout(1500);
+  http.begin(secureClient, TELEMETRY_URL);
+  http.setTimeout(5000);
   http.addHeader("Content-Type", "application/json");
 
   int httpCode = http.POST(jsonPayload);
