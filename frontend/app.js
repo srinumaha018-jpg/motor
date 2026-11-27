@@ -485,7 +485,103 @@ function updateDashboardUI() {
     banner.classList.add('hidden');
   }
 
+  checkAndShowSensorPopups();
   renderAlertTable();
+}
+
+// ======================== BOTTOM-RIGHT POPUP TOASTS ========================
+const toastState = {
+  lastActive: { fire: false, vibration: false, current: false },
+  lastShownAt: { fire: 0, vibration: 0, current: 0 }
+};
+
+function showCornerPopup(key, title, message, level = 'critical') {
+  const container = document.getElementById('toast-container');
+  if (!container) return;
+
+  const styles = level === 'critical'
+    ? 'bg-rose-950/95 border-rose-500/80 text-rose-100 shadow-rose-950/60'
+    : level === 'warning'
+      ? 'bg-amber-950/95 border-amber-500/80 text-amber-100 shadow-amber-950/60'
+      : 'bg-indigo-950/95 border-indigo-500/80 text-indigo-100 shadow-indigo-950/60';
+
+  const badgeStyles = level === 'critical'
+    ? 'bg-rose-500/20 text-rose-300 border-rose-500/40'
+    : level === 'warning'
+      ? 'bg-amber-500/20 text-amber-300 border-amber-500/40'
+      : 'bg-indigo-500/20 text-indigo-300 border-indigo-500/40';
+
+  const toast = document.createElement('div');
+  toast.className = `pointer-events-auto rounded-xl border p-3.5 shadow-2xl backdrop-blur-md transition-all duration-300 ${styles}`;
+  toast.innerHTML = `
+    <div class="flex items-start justify-between gap-2">
+      <div class="flex-1 min-w-0">
+        <div class="flex items-center gap-2 mb-1">
+          <span class="text-[10px] font-bold uppercase px-1.5 py-0.5 rounded border ${badgeStyles}">${level}</span>
+          <span class="text-xs font-bold tracking-wide truncate">${title}</span>
+        </div>
+        <p class="text-[11px] opacity-90 leading-snug">${message}</p>
+      </div>
+      <button class="text-xs opacity-70 hover:opacity-100 px-1.5 py-0.5 rounded bg-black/20" aria-label="Close">✕</button>
+    </div>
+  `;
+
+  toast.querySelector('button').addEventListener('click', () => toast.remove());
+  container.appendChild(toast);
+
+  // Keep at most 4 visible popups
+  while (container.children.length > 4) {
+    container.firstElementChild.remove();
+  }
+
+  setTimeout(() => {
+    toast.classList.add('opacity-0', 'translate-y-2');
+    setTimeout(() => toast.remove(), 250);
+  }, 6000);
+}
+
+function checkAndShowSensorPopups() {
+  const s = state.sensors;
+  const th = state.thresholds;
+  const now = Date.now();
+  const COOLDOWN_MS = 8000;
+
+  const isLiveWaiting = state.mode === 'live' && !state.network.esp32Connected;
+  if (isLiveWaiting) return;
+
+  // 1. Fire Detected
+  const fireActive = Boolean(s.flameDetected);
+  if (fireActive && (!toastState.lastActive.fire || now - toastState.lastShownAt.fire >= COOLDOWN_MS)) {
+    toastState.lastShownAt.fire = now;
+    showCornerPopup('fire', 'FIRE DETECTED!', 'Digital Flame Sensor (GPIO 27) triggered. Active buzzer alarm sounding.', 'critical');
+  }
+  toastState.lastActive.fire = fireActive;
+
+  // 2. Vibration Detected
+  const vibCrit = s.vibrationPulses >= th.vibCrit;
+  const vibActive = Boolean(s.vibrationDetected) || s.vibrationPulses >= th.vibWarn;
+  if (vibActive && (!toastState.lastActive.vibration || now - toastState.lastShownAt.vibration >= COOLDOWN_MS)) {
+    toastState.lastShownAt.vibration = now;
+    if (vibCrit) {
+      showCornerPopup('vibration', 'VIBRATION OVER LIMIT!', `SW-420 detected ${s.vibrationPulses} pps (critical limit: ${th.vibCrit} pps).`, 'critical');
+    } else {
+      showCornerPopup('vibration', 'VIBRATION DETECTED', `SW-420 vibration sensor triggered (${s.vibrationPulses} pps).`, 'info');
+    }
+  }
+  toastState.lastActive.vibration = vibActive;
+
+  // 3. Current Over Limit
+  const currCrit = s.current >= th.currentCrit;
+  const currActive = s.current >= th.currentWarn;
+  if (currActive && (!toastState.lastActive.current || now - toastState.lastShownAt.current >= COOLDOWN_MS)) {
+    toastState.lastShownAt.current = now;
+    if (currCrit) {
+      showCornerPopup('current', 'CURRENT OVER LIMIT!', `ACS712 load current at ${s.current.toFixed(2)} A (critical limit: ${th.currentCrit} A).`, 'critical');
+    } else {
+      showCornerPopup('current', 'CURRENT OVER WARNING LIMIT', `ACS712 load current at ${s.current.toFixed(2)} A (warn limit: ${th.currentWarn} A).`, 'warning');
+    }
+  }
+  toastState.lastActive.current = currActive;
 }
 
 function renderAlertTable() {
