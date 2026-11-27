@@ -1,7 +1,7 @@
 /**
- * Intelligent Industrial IoT Threat Detection & 3-Component Condition Monitor
+ * Intelligent Industrial IoT Threat Detection & 4-Component Condition Monitor
  * Frontend Interactive Dashboard Controller
- * Hardware: Digital Flame Sensor (GPIO 27) + ACS712 Current (GPIO 34) + Active Buzzer (GPIO 26)
+ * Hardware: Flame (GPIO 27) + SW-420 Vibration (GPIO 25) + ACS712 Current (GPIO 34) + Active Buzzer (GPIO 26)
  */
 
 lucide.createIcons();
@@ -14,14 +14,18 @@ const state = {
   sensors: {
     flameDetected: false,
     flameStatus: 'Clear',
+    vibrationDetected: false,
+    vibrationPulses: 2,
+    vibrationLevel: 5.0,
     current: 0.48,
     currentStatus: 'Normal',
     healthScore: 98,
     rulHours: 1450,
     severityZone: 'Zone A (Normal)',
     probFlame: 2.0,
+    probVibration: 2.0,
     probOvercurrent: 1.5,
-    actionRecommendation: 'All 3 hardware channels operating normally'
+    actionRecommendation: 'All 4 hardware channels operating normally'
   },
 
   buzzer: {
@@ -32,6 +36,8 @@ const state = {
   },
 
   thresholds: {
+    vibWarn: 15,
+    vibCrit: 40,
     currentWarn: 2.5,
     currentCrit: 3.5
   },
@@ -49,8 +55,8 @@ const state = {
   },
 
   network: {
-    rssi: -54,
-    ip: '10.140.96.x',
+    rssi: 0,
+    ip: 'Not Connected',
     esp32Connected: false,
     seq: 0
   },
@@ -58,6 +64,8 @@ const state = {
   history: {
     maxPoints: 20,
     labels: [],
+    vibLevels: [],
+    vibPulses: [],
     currents: [],
     flameFlags: [],
     packetRates: []
@@ -71,9 +79,11 @@ const initNow = new Date();
 for (let i = 19; i >= 0; i--) {
   const t = new Date(initNow.getTime() - i * 1000);
   state.history.labels.push(t.toTimeString().split(' ')[0]);
-  state.history.currents.push(0.45 + Math.random() * 0.06);
+  state.history.vibLevels.push(4);
+  state.history.vibPulses.push(1);
+  state.history.currents.push(0.46);
   state.history.flameFlags.push(0);
-  state.history.packetRates.push(38 + Math.floor(Math.random() * 10));
+  state.history.packetRates.push(40);
 }
 
 state.alerts = [
@@ -89,9 +99,9 @@ state.alerts = [
     id: 2,
     time: new Date(Date.now() - 25000).toTimeString().split(' ')[0],
     domain: 'SENSOR',
-    event: '3-Channel Hardware Initialized',
+    event: '4-Channel Hardware Initialized',
     severity: 'INFO',
-    details: 'Flame DO (GPIO 27), ACS712 Current (GPIO 34), Active Buzzer (GPIO 26) ready.'
+    details: 'Flame DO (GPIO 27), SW-420 Vib (GPIO 25), ACS712 (GPIO 34), Buzzer (GPIO 26) ready.'
   }
 ];
 
@@ -130,20 +140,30 @@ const telemetryChart = new Chart(document.getElementById('telemetryChart').getCo
     labels: [...state.history.labels],
     datasets: [
       {
-        label: 'Current (A)',
-        data: [...state.history.currents],
-        borderColor: '#10b981',
-        backgroundColor: 'rgba(16, 185, 129, 0.12)',
+        label: 'Vibration (%)',
+        data: [...state.history.vibLevels],
+        borderColor: '#6366f1',
+        backgroundColor: 'rgba(99, 102, 241, 0.08)',
         borderWidth: 2,
         tension: 0.35,
         fill: true,
         pointRadius: 0
       },
       {
-        label: 'Flame Alert (0/1)',
+        label: 'Current x10 (A)',
+        data: state.history.currents.map(c => c * 10),
+        borderColor: '#10b981',
+        backgroundColor: 'transparent',
+        borderWidth: 2,
+        tension: 0.35,
+        fill: false,
+        pointRadius: 0
+      },
+      {
+        label: 'Flame Alert (0/100)',
         data: [...state.history.flameFlags],
         borderColor: '#f43f5e',
-        backgroundColor: 'rgba(244, 63, 94, 0.12)',
+        backgroundColor: 'rgba(244, 63, 94, 0.1)',
         borderWidth: 2,
         stepped: true,
         fill: true,
@@ -155,19 +175,19 @@ const telemetryChart = new Chart(document.getElementById('telemetryChart').getCo
     ...chartCommonOptions,
     scales: {
       ...chartCommonOptions.scales,
-      y: { ...chartCommonOptions.scales.y, min: 0, suggestedMax: 5 }
+      y: { ...chartCommonOptions.scales.y, min: 0, suggestedMax: 100 }
     }
   }
 });
 
-const currentChart = new Chart(document.getElementById('currentChart').getContext('2d'), {
+const vibChart = new Chart(document.getElementById('vibChart').getContext('2d'), {
   type: 'bar',
   data: {
     labels: [...state.history.labels],
     datasets: [{
-      label: 'ACS712 Current (A)',
-      data: [...state.history.currents],
-      backgroundColor: '#10b981',
+      label: 'SW-420 Pulses/sec',
+      data: [...state.history.vibPulses],
+      backgroundColor: '#6366f1',
       borderRadius: 4
     }]
   },
@@ -175,7 +195,7 @@ const currentChart = new Chart(document.getElementById('currentChart').getContex
     ...chartCommonOptions,
     scales: {
       ...chartCommonOptions.scales,
-      y: { ...chartCommonOptions.scales.y, min: 0, suggestedMax: 5 }
+      y: { ...chartCommonOptions.scales.y, min: 0, suggestedMax: 50 }
     }
   }
 });
@@ -205,26 +225,29 @@ const networkChart = new Chart(document.getElementById('networkChart').getContex
 });
 
 // ======================== CHART PUSH HELPER ========================
-function pushHistorySample(current, flameDetected, packetRate) {
+function pushHistorySample(vibLevel, vibPulses, current, flameDetected, packetRate) {
   const timeStr = new Date().toTimeString().split(' ')[0];
   const h = state.history;
 
   h.labels.shift(); h.labels.push(timeStr);
+  h.vibLevels.shift(); h.vibLevels.push(vibLevel);
+  h.vibPulses.shift(); h.vibPulses.push(vibPulses);
   h.currents.shift(); h.currents.push(current);
-  h.flameFlags.shift(); h.flameFlags.push(flameDetected ? 1 : 0);
+  h.flameFlags.shift(); h.flameFlags.push(flameDetected ? 100 : 0);
   h.packetRates.shift(); h.packetRates.push(packetRate);
 
   telemetryChart.data.labels = h.labels;
-  telemetryChart.data.datasets[0].data = h.currents;
-  telemetryChart.data.datasets[1].data = h.flameFlags;
+  telemetryChart.data.datasets[0].data = h.vibLevels;
+  telemetryChart.data.datasets[1].data = h.currents.map(c => c * 10);
+  telemetryChart.data.datasets[2].data = h.flameFlags;
   telemetryChart.update('none');
 
-  currentChart.data.labels = h.labels;
-  currentChart.data.datasets[0].data = h.currents;
-  currentChart.data.datasets[0].backgroundColor = h.currents.map(a =>
-    a >= state.thresholds.currentCrit ? '#ef4444' : (a >= state.thresholds.currentWarn ? '#f59e0b' : '#10b981')
+  vibChart.data.labels = h.labels;
+  vibChart.data.datasets[0].data = h.vibPulses;
+  vibChart.data.datasets[0].backgroundColor = h.vibPulses.map(p =>
+    p >= state.thresholds.vibCrit ? '#ef4444' : (p >= state.thresholds.vibWarn ? '#f59e0b' : '#6366f1')
   );
-  currentChart.update('none');
+  vibChart.update('none');
 
   networkChart.data.labels = h.labels;
   networkChart.data.datasets[0].data = h.packetRates;
@@ -263,7 +286,6 @@ function updateDashboardUI() {
   const flameStateEl = document.getElementById('metric-flame-state');
   const flameIcon = document.getElementById('metric-flame-icon');
   const flameCard = document.getElementById('flame-kpi-card');
-  const flameBadgeText = document.getElementById('flame-badge-text');
 
   if (s.flameDetected) {
     flameValEl.textContent = 'FIRE!';
@@ -272,22 +294,34 @@ function updateDashboardUI() {
     flameStateEl.className = 'text-rose-400 font-bold';
     flameIcon.className = 'w-4 h-4 text-rose-500';
     flameCard.classList.add('critical-glow');
-    flameBadgeText.textContent = 'FIRE DETECTED!';
-    flameBadgeText.className = 'text-rose-400 font-mono';
   } else {
     flameValEl.textContent = 'CLEAR';
     flameValEl.className = 'text-2xl lg:text-3xl font-extrabold text-emerald-400 font-mono';
-    flameStateEl.textContent = 'No Flame';
+    flameStateEl.textContent = s.flameStatus === 'Waiting...' ? 'Waiting...' : 'No Flame';
     flameStateEl.className = 'text-emerald-400 font-semibold';
     flameIcon.className = 'w-4 h-4 text-emerald-400';
     flameCard.classList.remove('critical-glow');
-    flameBadgeText.textContent = 'CLEAR';
-    flameBadgeText.className = 'text-emerald-400 font-mono';
   }
   document.getElementById('metric-flame-zone').textContent = s.severityZone;
+
+  // 3. SW-420 Vibration (GPIO 25)
+  document.getElementById('metric-vib-pulses').textContent = s.vibrationPulses;
+  document.getElementById('metric-vib-limit').textContent = `Crit: ${th.vibCrit} pps`;
+  const vibStateEl = document.getElementById('metric-vib-state');
+  if (s.vibrationPulses >= th.vibCrit) {
+    vibStateEl.textContent = 'SHOCK ALERT!';
+    vibStateEl.className = 'text-rose-400 font-bold';
+  } else if (s.vibrationDetected || s.vibrationPulses >= th.vibWarn) {
+    vibStateEl.textContent = 'VIBRATING';
+    vibStateEl.className = 'text-amber-400 font-semibold';
+  } else {
+    vibStateEl.textContent = 'IDLE';
+    vibStateEl.className = 'text-emerald-400 font-semibold';
+  }
+  document.getElementById('vib-level-pct').textContent = `${s.vibrationLevel.toFixed(1)}%`;
   document.getElementById('metric-rul').textContent = `${s.rulHours.toLocaleString()} hrs`;
 
-  // 3. ACS712 Current
+  // 4. ACS712 Current (GPIO 34)
   document.getElementById('metric-current').textContent = s.current.toFixed(2);
   document.getElementById('metric-current-limit').textContent = `Crit: ${th.currentCrit}A`;
   const currStateEl = document.getElementById('metric-current-state');
@@ -298,11 +332,11 @@ function updateDashboardUI() {
     currStateEl.textContent = 'Elevated';
     currStateEl.className = 'text-amber-400 font-semibold';
   } else {
-    currStateEl.textContent = 'Normal';
-    currStateEl.className = 'text-emerald-400 font-semibold';
+    currStateEl.textContent = s.currentStatus === 'Offline' ? 'Offline' : 'Normal';
+    currStateEl.className = s.currentStatus === 'Offline' ? 'text-slate-400 font-semibold' : 'text-emerald-400 font-semibold';
   }
 
-  // 4. Active Buzzer KPI & Controls
+  // 5. Active Buzzer KPI & Controls
   const buzzerStatusEl = document.getElementById('metric-buzzer-status');
   const buzzerIcon = document.getElementById('metric-buzzer-icon');
   const buzzerCard = document.getElementById('buzzer-kpi-card');
@@ -331,18 +365,20 @@ function updateDashboardUI() {
     buzzerCard.classList.remove('critical-glow');
   }
 
-  // 5. Fault Risk Matrix
+  // 6. Fault Risk Matrix
   document.getElementById('prob-flame').textContent = `${s.probFlame.toFixed(1)}%`;
   document.getElementById('bar-flame').style.width = `${s.probFlame}%`;
+  document.getElementById('prob-vib').textContent = `${s.probVibration.toFixed(1)}%`;
+  document.getElementById('bar-vib').style.width = `${s.probVibration}%`;
   document.getElementById('prob-current').textContent = `${s.probOvercurrent.toFixed(1)}%`;
   document.getElementById('bar-current').style.width = `${s.probOvercurrent}%`;
   document.getElementById('pdm-action-recommendation').textContent = s.actionRecommendation;
 
   const diagBadge = document.getElementById('diagnostic-ml-badge');
-  if (s.probFlame >= 60 || s.probOvercurrent >= 60) {
+  if (s.probFlame >= 60 || s.probVibration >= 60 || s.probOvercurrent >= 60) {
     diagBadge.className = 'text-[10px] px-1.5 py-0.5 rounded bg-rose-950 text-rose-400 border border-rose-800';
     diagBadge.textContent = 'ALARM';
-  } else if (s.probOvercurrent >= 30) {
+  } else if (s.probVibration >= 30 || s.probOvercurrent >= 30) {
     diagBadge.className = 'text-[10px] px-1.5 py-0.5 rounded bg-amber-950 text-amber-400 border border-amber-800';
     diagBadge.textContent = 'WARNING';
   } else {
@@ -350,7 +386,7 @@ function updateDashboardUI() {
     diagBadge.textContent = 'HEALTHY';
   }
 
-  // 6. Cyber Threat Center
+  // 7. Cyber Threat Center
   const threatLevelEl = document.getElementById('metric-threat-level');
   const threatIcon = document.getElementById('metric-threat-icon');
   const threatBadge = document.getElementById('threat-badge');
@@ -391,9 +427,9 @@ function updateDashboardUI() {
   document.getElementById('prob-scan').textContent = `${c.probScan.toFixed(1)}%`;
   document.getElementById('bar-scan').style.width = `${c.probScan}%`;
 
-  // 7. ESP32 Network Card & Local IP Web Link (Top Header + Bottom Footer + Card)
-  document.getElementById('esp-ip').textContent = state.network.ip || '0.0.0.0';
-  document.getElementById('esp-rssi').textContent = `${state.network.rssi || -60} dBm`;
+  // 8. ESP32 Network Card & Local IP Web Link (Top Header + Bottom Footer + Card)
+  document.getElementById('esp-ip').textContent = state.network.ip || 'Not Connected';
+  document.getElementById('esp-rssi').textContent = `${state.network.rssi || 0} dBm`;
   const espBadge = document.getElementById('esp-link-badge');
   const espLink = document.getElementById('esp-local-web-link');
   const headerIpPill = document.getElementById('header-esp-ip-pill');
@@ -434,7 +470,7 @@ function updateDashboardUI() {
     footerIpEl.textContent = 'ESP32 Local IP: Simulation Dataset Mode';
   }
 
-  // 8. Critical Banner
+  // 9. Critical Banner
   const banner = document.getElementById('critical-alert-banner');
   if (c.threatLevel === 'CRITICAL THREAT' || s.healthScore < 50 || b.active) {
     banner.classList.remove('hidden');
@@ -443,7 +479,7 @@ function updateDashboardUI() {
       document.getElementById('banner-alert-desc').textContent = `Edge-IIoTset detected anomalous traffic (${c.packetRate.toLocaleString()} pps).`;
     } else {
       document.getElementById('banner-alert-title').textContent = `ACTIVE BUZZER ALARM: ${b.reason.toUpperCase()}`;
-      document.getElementById('banner-alert-desc').textContent = `Flame: ${s.flameDetected ? 'FIRE DETECTED!' : 'CLEAR'} · Current: ${s.current.toFixed(2)}A`;
+      document.getElementById('banner-alert-desc').textContent = `Flame: ${s.flameDetected ? 'FIRE!' : 'CLEAR'} · Vib: ${s.vibrationPulses} pps · Current: ${s.current.toFixed(2)}A`;
     }
   } else {
     banner.classList.add('hidden');
@@ -517,15 +553,20 @@ function evaluateLocalSimHealth() {
     s.probFlame = 2.0;
   }
 
+  if (s.vibrationPulses >= th.vibCrit) penalty += 38;
+  else if (s.vibrationPulses >= th.vibWarn) penalty += 18;
+
   if (s.current >= th.currentCrit) penalty += 38;
   else if (s.current >= th.currentWarn) penalty += 18;
 
+  s.vibrationLevel = Math.min(100, (s.vibrationPulses / Math.max(1, th.vibCrit)) * 100);
   s.healthScore = Math.max(5, 100 - penalty);
   s.rulHours = Math.round(Math.max(10, Math.pow(s.healthScore / 100, 1.6) * 1500));
+  s.probVibration = Math.min(100, Math.max(2, (s.vibrationPulses / Math.max(1, th.vibCrit)) * 92));
   s.probOvercurrent = Math.min(100, Math.max(1.5, Math.pow(s.current / Math.max(0.5, th.currentCrit), 1.8) * 85));
 
-  if (s.flameDetected || s.current >= th.currentCrit || s.healthScore < 45) s.severityZone = 'Zone D (Critical)';
-  else if (s.current >= th.currentWarn || s.healthScore < 70) s.severityZone = 'Zone C (Warning)';
+  if (s.flameDetected || s.vibrationPulses >= th.vibCrit || s.current >= th.currentCrit || s.healthScore < 45) s.severityZone = 'Zone D (Critical)';
+  else if (s.vibrationPulses >= th.vibWarn || s.current >= th.currentWarn || s.healthScore < 70) s.severityZone = 'Zone C (Warning)';
   else if (s.healthScore < 90) s.severityZone = 'Zone B (Elevated)';
   else s.severityZone = 'Zone A (Normal)';
 
@@ -534,12 +575,15 @@ function evaluateLocalSimHealth() {
     if (s.flameDetected) {
       b.active = !b.muted;
       b.reason = 'CRITICAL: Flame Detected!';
+    } else if (s.vibrationPulses >= th.vibCrit) {
+      b.active = !b.muted;
+      b.reason = `High Vibration (${s.vibrationPulses} pps)`;
     } else if (s.current >= th.currentCrit) {
       b.active = !b.muted;
       b.reason = `Overcurrent Surge (${s.current.toFixed(2)}A)`;
-    } else if (s.current >= th.currentWarn) {
+    } else if (s.vibrationPulses >= th.vibWarn || s.current >= th.currentWarn) {
       b.active = !b.muted;
-      b.reason = `Elevated Current (${s.current.toFixed(2)}A)`;
+      b.reason = 'Sensor Threshold Warning';
     } else {
       b.active = false;
       b.reason = 'Standby';
@@ -560,15 +604,24 @@ function applyScenario(scenarioName) {
   switch (scenarioName) {
     case 'normal':
       state.sensors.flameDetected = false;
+      state.sensors.vibrationPulses = 2;
+      state.sensors.vibrationDetected = false;
       state.sensors.current = 0.48;
-      state.sensors.actionRecommendation = 'All 3 hardware channels operating normally';
+      state.sensors.actionRecommendation = 'All 4 hardware channels operating normally';
       state.cyber = { packetRate: 42, threatLevel: 'SECURE', classifiedClass: 'Normal (Baseline Flow)', confidence: 99.4, probDDoS: 0.2, probSQLi: 0.1, probMITM: 0.3, probScan: 0.0, quarantined: false };
-      addAlert('SENSOR', 'Baseline Restored', 'INFO', 'Flame sensor clear, ACS712 normal, and buzzer on standby.');
+      addAlert('SENSOR', 'Baseline Restored', 'INFO', 'Flame clear, SW-420 idle, ACS712 normal, and buzzer on standby.');
       break;
     case 'flame-alert':
       state.sensors.flameDetected = true;
       state.sensors.actionRecommendation = 'CRITICAL: Flame detected on GPIO 27! Disconnect power & activate suppression';
       addAlert('SENSOR', 'Flame Detected (GPIO 27)', 'CRITICAL', 'Digital flame sensor DO pulled LOW. Active buzzer sounding.');
+      break;
+    case 'vibration-spike':
+      state.sensors.flameDetected = false;
+      state.sensors.vibrationPulses = 48;
+      state.sensors.vibrationDetected = true;
+      state.sensors.actionRecommendation = 'CRITICAL: Severe SW-420 vibration shock! Inspect mounts & bearings';
+      addAlert('SENSOR', 'SW-420 Vibration Shock', 'CRITICAL', 'Vibration impulse rate surged to 48 pps. Active buzzer sounding.');
       break;
     case 'current-surge':
       state.sensors.flameDetected = false;
@@ -593,23 +646,24 @@ function applyScenario(scenarioName) {
 // Predetermined motor & Edge-IIoTset fluctuation dataset for Simulation mode
 const SIM_DATASET_TRACE = {
   normal: [
-    { current: 0.42, packetRate: 38 },
-    { current: 0.46, packetRate: 41 },
-    { current: 0.51, packetRate: 44 },
-    { current: 0.49, packetRate: 40 },
-    { current: 0.55, packetRate: 47 },
-    { current: 0.62, packetRate: 52 },
-    { current: 0.58, packetRate: 46 },
-    { current: 0.47, packetRate: 39 },
-    { current: 0.44, packetRate: 42 },
-    { current: 0.53, packetRate: 45 },
-    { current: 0.68, packetRate: 55 },
-    { current: 0.64, packetRate: 49 },
-    { current: 0.50, packetRate: 43 },
-    { current: 0.45, packetRate: 37 },
-    { current: 0.48, packetRate: 41 },
-    { current: 0.57, packetRate: 48 }
+    { vibPulses: 1, current: 0.42, packetRate: 38 },
+    { vibPulses: 2, current: 0.46, packetRate: 41 },
+    { vibPulses: 3, current: 0.51, packetRate: 44 },
+    { vibPulses: 1, current: 0.49, packetRate: 40 },
+    { vibPulses: 2, current: 0.55, packetRate: 47 },
+    { vibPulses: 4, current: 0.62, packetRate: 52 },
+    { vibPulses: 2, current: 0.58, packetRate: 46 },
+    { vibPulses: 1, current: 0.47, packetRate: 39 },
+    { vibPulses: 0, current: 0.44, packetRate: 42 },
+    { vibPulses: 2, current: 0.53, packetRate: 45 },
+    { vibPulses: 5, current: 0.68, packetRate: 55 },
+    { vibPulses: 3, current: 0.64, packetRate: 49 },
+    { vibPulses: 2, current: 0.50, packetRate: 43 },
+    { vibPulses: 1, current: 0.45, packetRate: 37 },
+    { vibPulses: 2, current: 0.48, packetRate: 41 },
+    { vibPulses: 3, current: 0.57, packetRate: 48 }
   ],
+  vibrationSpike: [44, 48, 52, 46, 55, 49, 43, 51, 47, 53],
   currentSurge: [3.65, 3.88, 4.12, 4.35, 4.20, 3.95, 4.18, 4.42, 4.10, 3.82]
 };
 let simTraceIndex = 0;
@@ -621,8 +675,13 @@ function simulateTick() {
   if (state.activeScenario === 'normal') {
     const sample = SIM_DATASET_TRACE.normal[simTraceIndex % SIM_DATASET_TRACE.normal.length];
     s.flameDetected = false;
+    s.vibrationPulses = sample.vibPulses;
+    s.vibrationDetected = sample.vibPulses > 1;
     s.current = sample.current;
     state.cyber.packetRate = sample.packetRate;
+  } else if (state.activeScenario === 'vibration-spike') {
+    s.vibrationPulses = SIM_DATASET_TRACE.vibrationSpike[simTraceIndex % SIM_DATASET_TRACE.vibrationSpike.length];
+    s.vibrationDetected = true;
   } else if (state.activeScenario === 'current-surge') {
     s.current = SIM_DATASET_TRACE.currentSurge[simTraceIndex % SIM_DATASET_TRACE.currentSurge.length];
   }
@@ -630,6 +689,8 @@ function simulateTick() {
 
   evaluateLocalSimHealth();
   pushHistorySample(
+    s.vibrationLevel,
+    s.vibrationPulses,
     s.current,
     s.flameDetected,
     state.cyber.packetRate
@@ -727,10 +788,11 @@ document.getElementById('buzzer-reset-btn').addEventListener('click', resetAlarm
 document.getElementById('banner-reset-btn').addEventListener('click', resetAlarmState);
 
 document.getElementById('apply-thresholds-btn').addEventListener('click', () => {
+  state.thresholds.vibCrit = parseInt(document.getElementById('th-vib-crit').value, 10) || 40;
   state.thresholds.currentWarn = parseFloat(document.getElementById('th-curr-warn').value) || 2.5;
   state.thresholds.currentCrit = parseFloat(document.getElementById('th-curr-crit').value) || 3.5;
   sendControlToBackend('UPDATE_THRESHOLDS', state.thresholds);
-  addAlert('SENSOR', 'Thresholds Updated', 'INFO', `Current Warn >= ${state.thresholds.currentWarn}A, Crit >= ${state.thresholds.currentCrit}A`);
+  addAlert('SENSOR', 'Thresholds Updated', 'INFO', `Vib Crit >= ${state.thresholds.vibCrit} pps, Current Warn >= ${state.thresholds.currentWarn}A, Crit >= ${state.thresholds.currentCrit}A`);
   updateDashboardUI();
 });
 
@@ -814,6 +876,8 @@ function connectToBackendWebSocket() {
         // In Live Backend mode, only plot real ESP32 hardware readings
         if (payload.source === 'esp32_live') {
           pushHistorySample(
+            state.sensors.vibrationLevel,
+            state.sensors.vibrationPulses,
             state.sensors.current,
             state.sensors.flameDetected,
             state.cyber.packetRate

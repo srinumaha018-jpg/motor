@@ -2,8 +2,9 @@
 Intelligent Industrial IoT Threat Detection & Condition Monitoring Platform
 Backend Processing Server & Machine Learning Inference Engine
 
-Hardware Node Support (3-Component ESP32 Edition):
+Hardware Node Support (4-Component ESP32 Edition):
   - Digital Flame Sensor (DO pin, active LOW -> GPIO 27)
+  - SW-420 Digital Vibration Sensor (pulses/sec -> GPIO 25)
   - ACS712 Hall-Effect Current Sensor (load current Amps -> GPIO 34)
   - Active Buzzer Alarm Module (automated threshold alarm + remote mute/test -> GPIO 26)
 
@@ -23,7 +24,6 @@ from collections import deque
 from contextlib import asynccontextmanager
 from typing import Any, Deque, Dict, List, Optional
 
-import numpy as np
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
@@ -52,8 +52,8 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(
-    title="Industrial IIoT Threat Detection & 3-Sensor Alarm Engine",
-    version="3.1.0",
+    title="Industrial IIoT Threat Detection & 4-Sensor Alarm Engine",
+    version="3.2.0",
     lifespan=lifespan,
 )
 
@@ -72,6 +72,8 @@ last_esp32_seen_ts: float = 0.0
 ESP32_LIVE_TIMEOUT_SEC = 6.0
 
 DEFAULT_THRESHOLDS: Dict[str, float] = {
+    "vibWarn": 15.0,
+    "vibCrit": 40.0,
     "currentWarn": 2.5,
     "currentCrit": 3.5,
 }
@@ -83,12 +85,16 @@ latest_state: Dict[str, Any] = {
     "sensors": {
         "flameDetected": False,
         "flameStatus": "Waiting...",
+        "vibrationDetected": False,
+        "vibrationPulses": 0,
+        "vibrationLevel": 0.0,
         "current": 0.0,
         "currentStatus": "Waiting...",
         "healthScore": 100.0,
         "rulHours": 1500,
         "severityZone": "Zone A (Normal)",
         "probFlame": 0.0,
+        "probVibration": 0.0,
         "probOvercurrent": 0.0,
         "actionRecommendation": "Waiting for live ESP32 telemetry (/api/telemetry)...",
     },
@@ -166,16 +172,20 @@ def classify_network_traffic(
     }
 
 
-# ================ MODULE 2: 3-COMPONENT HEALTH & BUZZER ENGINE ================
+# ================ MODULE 2: 4-COMPONENT HEALTH & BUZZER ENGINE ================
 def evaluate_sensor_health(
     flame_detected: bool,
+    vib_pulses: int,
+    vib_detected: bool,
     current: float,
     thresholds: Dict[str, float],
 ) -> Dict[str, Any]:
     """
-    Evaluate system health from Digital Flame Sensor (GPIO 27) and ACS712 (GPIO 34),
-    and determine buzzer alarm conditions.
+    Evaluate system health from Digital Flame (GPIO 27), SW-420 Vibration (GPIO 25),
+    and ACS712 Current (GPIO 34), and determine buzzer alarm conditions.
     """
+    v_warn = thresholds["vibWarn"]
+    v_crit = thresholds["vibCrit"]
     c_warn = thresholds["currentWarn"]
     c_crit = thresholds["currentCrit"]
 
@@ -189,7 +199,21 @@ def evaluate_sensor_health(
         flame_penalty = 0.0
         prob_flame = 2.0
 
-    # 2. Current evaluation (ACS712)
+    # 2. Vibration evaluation (SW-420 pulse rate + trigger state)
+    effective_pulses = max(vib_pulses, 3 if vib_detected else 0)
+    vib_level = min(100.0, round((effective_pulses / max(1.0, v_crit)) * 100.0, 1))
+
+    if effective_pulses >= v_crit:
+        vib_penalty = 38.0
+    elif effective_pulses >= v_warn:
+        vib_penalty = 18.0
+    elif vib_detected:
+        vib_penalty = 4.0
+    else:
+        vib_penalty = 0.0
+    prob_vibration = min(100.0, max(2.0, (effective_pulses / max(1.0, v_crit)) * 92.0))
+
+    # 3. Current evaluation (ACS712)
     if current >= c_crit:
         current_status = "Overcurrent"
         current_penalty = 38.0 + min(25.0, (current - c_crit) * 10.0)
@@ -201,34 +225,38 @@ def evaluate_sensor_health(
         current_penalty = 0.0
     prob_overcurrent = min(100.0, max(1.0, (current / max(0.5, c_crit)) ** 1.8 * 85.0))
 
-    # 3. Composite Health & Zone
-    health_score = max(5.0, min(100.0, 100.0 - (flame_penalty + current_penalty)))
+    # 4. Composite Health & Zone
+    health_score = max(5.0, min(100.0, 100.0 - (flame_penalty + vib_penalty + current_penalty)))
     rul_hours = int(max(10, (health_score / 100.0) ** 1.6 * 1500))
 
-    if flame_detected or current >= c_crit or health_score < 45.0:
+    if flame_detected or effective_pulses >= v_crit or current >= c_crit or health_score < 45.0:
         severity_zone = "Zone D (Critical)"
-    elif current >= c_warn or health_score < 70.0:
+    elif effective_pulses >= v_warn or current >= c_warn or health_score < 70.0:
         severity_zone = "Zone C (Warning)"
     elif health_score < 90.0:
         severity_zone = "Zone B (Elevated)"
     else:
         severity_zone = "Zone A (Normal)"
 
-    # 4. Action Recommendation & Alarm Reason
+    # 5. Action Recommendation & Alarm Reason
     if flame_detected:
         recommendation = "CRITICAL: Flame detected on GPIO 27! Disconnect power & activate suppression"
         alarm_reason = "CRITICAL: Flame Detected!"
+        alarm_triggered = True
+    elif effective_pulses >= v_crit:
+        recommendation = "CRITICAL: Severe SW-420 vibration shock! Inspect mounts & bearings"
+        alarm_reason = f"High Vibration ({effective_pulses} pps)"
         alarm_triggered = True
     elif current >= c_crit:
         recommendation = "CRITICAL: Overcurrent surge on ACS712! Check for short circuit or overload"
         alarm_reason = f"Overcurrent Surge ({current:.2f}A)"
         alarm_triggered = True
-    elif current >= c_warn:
-        recommendation = "WARNING: Elevated current load on ACS712; monitor closely or silence buzzer"
-        alarm_reason = f"Elevated Current ({current:.2f}A)"
+    elif effective_pulses >= v_warn or current >= c_warn:
+        recommendation = "WARNING: Sensor threshold exceeded; monitor closely or silence buzzer"
+        alarm_reason = "Sensor Threshold Warning"
         alarm_triggered = True
     else:
-        recommendation = "All 3 hardware channels operating within normal bounds"
+        recommendation = "All 4 hardware channels operating within normal bounds"
         alarm_reason = "Standby"
         alarm_triggered = False
 
@@ -236,12 +264,16 @@ def evaluate_sensor_health(
         "sensors": {
             "flameDetected": flame_detected,
             "flameStatus": flame_status,
+            "vibrationDetected": vib_detected,
+            "vibrationPulses": vib_pulses,
+            "vibrationLevel": vib_level,
             "current": round(current, 2),
             "currentStatus": current_status,
             "healthScore": round(health_score, 1),
             "rulHours": rul_hours,
             "severityZone": severity_zone,
             "probFlame": round(prob_flame, 1),
+            "probVibration": round(prob_vibration, 1),
             "probOvercurrent": round(prob_overcurrent, 1),
             "actionRecommendation": recommendation,
         },
@@ -287,6 +319,8 @@ async def broadcast_telemetry(payload: dict):
 class TelemetryInput(BaseModel):
     node_id: str = "NODE_ESP32_01"
     flameDetected: bool = False
+    vibrationDetected: bool = False
+    vibrationPulses: int = 0
     current: float = 0.0
     buzzerActive: Optional[bool] = None
     buzzerMuted: Optional[bool] = None
@@ -305,6 +339,8 @@ def ingest_telemetry(data: TelemetryInput) -> str:
 
     evaluation = evaluate_sensor_health(
         flame_detected=data.flameDetected,
+        vib_pulses=data.vibrationPulses,
+        vib_detected=data.vibrationDetected,
         current=data.current,
         thresholds=latest_state["thresholds"],
     )
@@ -430,11 +466,11 @@ def health_check():
     esp32_online = (time.time() - last_esp32_seen_ts) <= ESP32_LIVE_TIMEOUT_SEC
     return {
         "status": "online",
-        "system": "Intelligent Industrial IoT 3-Sensor & Cyber Defense Backend",
+        "system": "Intelligent Industrial IoT 4-Sensor & Cyber Defense Backend",
         "esp32_connected": esp32_online,
         "active_clients": len(connected_websockets),
         "mqtt_enabled": MQTT_ENABLED,
-        "models_loaded": ["Edge-IIoTset Classifier", "3-Channel Flame, Current & Buzzer Engine"],
+        "models_loaded": ["Edge-IIoTset Classifier", "4-Channel Flame, Vibration, Current & Buzzer Engine"],
     }
 
 
@@ -486,6 +522,9 @@ async def background_telemetry_loop():
                 {
                     "flameDetected": False,
                     "flameStatus": "Waiting...",
+                    "vibrationDetected": False,
+                    "vibrationPulses": 0,
+                    "vibrationLevel": 0.0,
                     "current": 0.0,
                     "currentStatus": "Offline",
                     "actionRecommendation": "Waiting for live ESP32 telemetry (/api/telemetry)...",
@@ -505,5 +544,5 @@ if __name__ == "__main__":
     import uvicorn
 
     port = int(os.getenv("PORT", "8080"))
-    print(f"[SERVER] Starting Industrial IoT 3-Component & Cyber Defense Platform on http://0.0.0.0:{port} ...")
+    print(f"[SERVER] Starting Industrial IoT 4-Component & Cyber Defense Platform on http://0.0.0.0:{port} ...")
     uvicorn.run(app, host="0.0.0.0", port=port)

@@ -1,16 +1,17 @@
 /*
  * Intelligent Industrial IoT Threat Detection & Condition Monitoring Platform
- * ESP32 Edge Telemetry, Local IP Web Dashboard & Alarm Firmware (3-Component Edition)
+ * ESP32 Edge Telemetry, Local IP Web Dashboard & Alarm Firmware (4-Component Edition)
  *
  * Connected Hardware:
  *   1. ESP32-WROOM-32 (DevKit V1)
  *   2. Digital Flame Sensor Module (DO)     -> GPIO 27 (Active LOW when flame detected)
- *   3. ACS712 Hall-Effect Current Sensor    -> GPIO 34 (ADC1_CH6, Wi-Fi safe input)
- *   4. Active Buzzer Module                 -> GPIO 26 (Digital Alarm Output)
+ *   3. SW-420 Vibration Sensor Module (DO)  -> GPIO 25 (Digital Interrupt)
+ *   4. ACS712 Hall-Effect Current Sensor    -> GPIO 34 (ADC1_CH6, Wi-Fi safe input)
+ *   5. Active Buzzer Module                 -> GPIO 26 (Digital Alarm Output)
  *
  * Features:
  *   - Built-in ESP32 Local IP Web Server at http://<ESP32_IP>/ (works standalone!)
- *   - Direct Wi-Fi HTTP POST telemetry to Python FastAPI Backend (/api/telemetry)
+ *   - Direct Wi-Fi HTTPS POST telemetry to Render Backend (/api/telemetry)
  *   - Optional MQTT Publish/Subscribe (set ENABLE_MQTT to true if using a broker)
  *
  * Required Arduino Libraries:
@@ -32,6 +33,7 @@
 
 // ======================== PIN DEFINITIONS ========================
 #define PIN_FLAME_DO          27   // Digital Flame Sensor DO pin
+#define PIN_VIBRATION_SW420   25   // SW-420 Vibration Sensor DO pin (Interrupt)
 #define PIN_CURRENT_ACS712    34   // ACS712 OUT pin (ADC1_CH6 - works alongside Wi-Fi)
 #define PIN_BUZZER            26   // Active Buzzer S / + pin
 
@@ -75,6 +77,8 @@ const int   ADC_RESOLUTION         = 4095;
 float acsZeroVoltage               = 1.65; // Auto-calibrated at startup
 
 // ==================== ALARM THRESHOLDS ====================
+int   vibWarnThreshold     = 15;    // SW-420 pulses/sec
+int   vibCritThreshold     = 40;    // SW-420 pulses/sec
 float currentWarnThreshold = 2.5;   // Amps
 float currentCritThreshold = 3.5;   // Amps
 
@@ -86,7 +90,12 @@ PubSubClient mqttClient(espClient);
 #endif
 
 // ==================== RUNTIME STATE ====================
+volatile unsigned long vibPulseCounter  = 0;
+volatile unsigned long lastVibIsrMicros = 0;
+
 bool  latestFlameDetected = false;
+bool  latestVibDetected   = false;
+unsigned long latestVibPulses = 0;
 float latestCurrentAmps   = 0.0;
 
 bool buzzerMuted       = false;
@@ -112,7 +121,7 @@ const char LOCAL_HTML_PAGE[] PROGMEM = R"rawliteral(
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>ESP32 Local Flame &amp; Current Monitor</title>
+<title>ESP32 Local Flame, Vibration &amp; Current Monitor</title>
 <style>
   :root { color-scheme: dark; }
   * { box-sizing: border-box; margin: 0; padding: 0; font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif; }
@@ -121,7 +130,7 @@ const char LOCAL_HTML_PAGE[] PROGMEM = R"rawliteral(
   h1 { font-size: 1.2rem; color: #fff; }
   .sub { font-size: 0.78rem; color: #94a3b8; margin-top: 2px; }
   .pill { padding: 5px 11px; border-radius: 999px; font-size: 0.75rem; font-weight: 600; background: #0f172a; border: 1px solid #334155; color: #38bdf8; }
-  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 14px; margin-bottom: 18px; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(195px, 1fr)); gap: 14px; margin-bottom: 18px; }
   .card { background: #0f172a; border: 1px solid #1e293b; border-radius: 12px; padding: 14px; }
   .label { font-size: 0.72rem; text-transform: uppercase; letter-spacing: 0.05em; color: #94a3b8; }
   .val { font-size: 1.7rem; font-weight: 800; margin: 8px 0 4px; font-family: ui-monospace, monospace; }
@@ -144,7 +153,7 @@ const char LOCAL_HTML_PAGE[] PROGMEM = R"rawliteral(
   <header>
     <div>
       <h1>ESP32 Local IP Sensor &amp; Alarm Monitor</h1>
-      <div class="sub">Direct Hardware Web Page (Digital Flame + ACS712 Current + Active Buzzer)</div>
+      <div class="sub">Direct Hardware Web Page (Flame + SW-420 Vibration + ACS712 Current + Active Buzzer)</div>
     </div>
     <div class="pill" id="live-pill">Connecting...</div>
   </header>
@@ -154,6 +163,11 @@ const char LOCAL_HTML_PAGE[] PROGMEM = R"rawliteral(
       <div class="label">Flame Sensor (DO · GPIO 27)</div>
       <div class="val ok" id="f-val">CLEAR</div>
       <div class="status ok" id="f-state">No Flame Detected</div>
+    </div>
+    <div class="card">
+      <div class="label">Vibration (SW-420 · GPIO 25)</div>
+      <div class="val" id="v-val">0 pps</div>
+      <div class="status ok" id="v-state">IDLE</div>
     </div>
     <div class="card">
       <div class="label">Current (ACS712 · GPIO 34)</div>
@@ -209,6 +223,11 @@ async function refreshStatus() {
       fs.className = 'status ok';
     }
 
+    document.getElementById('v-val').textContent = d.vibrationPulses + ' pps';
+    const vs = document.getElementById('v-state');
+    vs.textContent = d.vibrationPulses >= 40 ? 'CRITICAL SHOCK' : (d.vibrationDetected ? 'VIBRATING' : 'IDLE');
+    vs.className = 'status ' + (d.vibrationPulses >= 40 ? 'crit' : (d.vibrationDetected ? 'warn' : 'ok'));
+
     document.getElementById('c-val').textContent = Number(d.current).toFixed(2) + ' A';
     const cs = document.getElementById('c-state');
     cs.textContent = d.current >= 3.5 ? 'OVERCURRENT!' : (d.current >= 2.5 ? 'Elevated' : 'Normal');
@@ -240,6 +259,16 @@ refreshStatus();
 </body>
 </html>
 )rawliteral";
+
+// ==================== VIBRATION ISR ====================
+void IRAM_ATTR onVibrationPulse() {
+  unsigned long nowMicros = micros();
+  // 2ms debounce filter to reject electrical spikes
+  if (nowMicros - lastVibIsrMicros >= 2000) {
+    vibPulseCounter++;
+    lastVibIsrMicros = nowMicros;
+  }
+}
 
 // ==================== BUZZER CONTROL ====================
 void writeBuzzerPin(bool on) {
@@ -381,16 +410,18 @@ float readCurrentAmps() {
 
 String buildTelemetryJson() {
   StaticJsonDocument<512> doc;
-  doc["node_id"]       = NODE_ID;
-  doc["seq"]           = packetSequence;
-  doc["uptimeSec"]     = millis() / 1000;
-  doc["flameDetected"] = latestFlameDetected;
-  doc["current"]       = round(latestCurrentAmps * 100.0) / 100.0;
-  doc["buzzerActive"]  = buzzerOutputState;
-  doc["buzzerMuted"]   = buzzerMuted;
-  doc["alarmReason"]   = alarmReason;
-  doc["rssi"]          = (WiFi.status() == WL_CONNECTED) ? WiFi.RSSI() : -99;
-  doc["ip"]            = (WiFi.status() == WL_CONNECTED) ? WiFi.localIP().toString() : "0.0.0.0";
+  doc["node_id"]           = NODE_ID;
+  doc["seq"]               = packetSequence;
+  doc["uptimeSec"]         = millis() / 1000;
+  doc["flameDetected"]     = latestFlameDetected;
+  doc["vibrationDetected"] = latestVibDetected;
+  doc["vibrationPulses"]   = latestVibPulses;
+  doc["current"]           = round(latestCurrentAmps * 100.0) / 100.0;
+  doc["buzzerActive"]      = buzzerOutputState;
+  doc["buzzerMuted"]       = buzzerMuted;
+  doc["alarmReason"]       = alarmReason;
+  doc["rssi"]              = (WiFi.status() == WL_CONNECTED) ? WiFi.RSSI() : -99;
+  doc["ip"]                = (WiFi.status() == WL_CONNECTED) ? WiFi.localIP().toString() : "0.0.0.0";
 
   String out;
   serializeJson(doc, out);
@@ -484,6 +515,8 @@ void postTelemetryHttp(const String& jsonPayload) {
 
         if (respDoc.containsKey("thresholds")) {
           JsonObject th = respDoc["thresholds"];
+          vibWarnThreshold     = th["vibWarn"]     | vibWarnThreshold;
+          vibCritThreshold     = th["vibCrit"]     | vibCritThreshold;
           currentWarnThreshold = th["currentWarn"] | currentWarnThreshold;
           currentCritThreshold = th["currentCrit"] | currentCritThreshold;
         }
@@ -502,9 +535,10 @@ void postTelemetryHttp(const String& jsonPayload) {
 void setup() {
   Serial.begin(115200);
   delay(800);
-  Serial.println("\n=== Intelligent IIoT 3-Component Sensor & Alarm Node ===");
+  Serial.println("\n=== Intelligent IIoT 4-Component Sensor & Alarm Node ===");
 
   pinMode(PIN_FLAME_DO, INPUT_PULLUP);
+  pinMode(PIN_VIBRATION_SW420, INPUT);
   pinMode(PIN_CURRENT_ACS712, INPUT);
   pinMode(PIN_BUZZER, OUTPUT);
   writeBuzzerPin(false);
@@ -513,6 +547,9 @@ void setup() {
   writeBuzzerPin(true);
   delay(150);
   writeBuzzerPin(false);
+
+  // Attach SW-420 vibration pulse interrupt
+  attachInterrupt(digitalPinToInterrupt(PIN_VIBRATION_SW420), onVibrationPulse, RISING);
 
   // Calibrate ACS712 zero-current ADC baseline
   calibrateCurrentZero();
@@ -561,19 +598,33 @@ void loop() {
     // 1. Read Digital Flame Sensor (DO)
     latestFlameDetected = readFlameDetected();
 
-    // 2. Read ACS712 current sensor
+    // 2. Read SW-420 vibration pulses over the last 1s window
+    noInterrupts();
+    unsigned long pulses = vibPulseCounter;
+    vibPulseCounter = 0;
+    interrupts();
+    latestVibPulses   = pulses;
+    latestVibDetected = (digitalRead(PIN_VIBRATION_SW420) == HIGH) || (pulses > 0);
+
+    // 3. Read ACS712 current sensor
     latestCurrentAmps = readCurrentAmps();
 
-    // 3. Evaluate local safety thresholds for buzzer alarm
+    // 4. Evaluate local safety thresholds for buzzer alarm
     lastCritical = false;
     lastWarning  = false;
 
     if (latestFlameDetected) {
       lastCritical = true;
       alarmReason = "CRITICAL: Flame Detected!";
+    } else if ((int)latestVibPulses >= vibCritThreshold) {
+      lastCritical = true;
+      alarmReason = "Critical Vibration Shock";
     } else if (latestCurrentAmps >= currentCritThreshold) {
       lastCritical = true;
       alarmReason = "Critical Overcurrent Surge";
+    } else if ((int)latestVibPulses >= vibWarnThreshold) {
+      lastWarning = true;
+      alarmReason = "Vibration Warning";
     } else if (latestCurrentAmps >= currentWarnThreshold) {
       lastWarning = true;
       alarmReason = "Elevated Current Load";
@@ -588,9 +639,11 @@ void loop() {
     }
 #endif
 
-    Serial.printf("[#%lu] Flame: %s | Current: %.2fA | Buzzer: %s (%s) | Web: http://%s/\n",
+    Serial.printf("[#%lu] Flame: %s | Vib: %lu pps (%s) | Current: %.2fA | Buzzer: %s (%s) | Web: http://%s/\n",
                   packetSequence,
                   latestFlameDetected ? "FIRE!" : "CLEAR",
+                  latestVibPulses,
+                  latestVibDetected ? "TRIG" : "IDLE",
                   latestCurrentAmps,
                   buzzerOutputState ? "ON" : (buzzerMuted ? "MUTED" : "OFF"),
                   alarmReason.c_str(),
