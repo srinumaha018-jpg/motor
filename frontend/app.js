@@ -1,0 +1,801 @@
+/**
+ * Intelligent Industrial IoT Threat Detection & 3-Component Condition Monitor
+ * Frontend Interactive Dashboard Controller
+ * Hardware: Digital Flame Sensor (GPIO 27) + ACS712 Current (GPIO 34) + Active Buzzer (GPIO 26)
+ */
+
+lucide.createIcons();
+
+// ======================== GLOBAL APPLICATION STATE ========================
+const state = {
+  mode: 'simulation', // 'simulation' | 'live'
+  activeScenario: 'normal',
+
+  sensors: {
+    flameDetected: false,
+    flameStatus: 'Clear',
+    current: 0.48,
+    currentStatus: 'Normal',
+    healthScore: 98,
+    rulHours: 1450,
+    severityZone: 'Zone A (Normal)',
+    probFlame: 2.0,
+    probOvercurrent: 1.5,
+    actionRecommendation: 'All 3 hardware channels operating normally'
+  },
+
+  buzzer: {
+    active: false,
+    muted: false,
+    mode: 'AUTO', // 'AUTO' | 'MANUAL_ON' | 'MUTED' | 'TEST'
+    reason: 'Standby'
+  },
+
+  thresholds: {
+    currentWarn: 2.5,
+    currentCrit: 3.5
+  },
+
+  cyber: {
+    packetRate: 42,
+    threatLevel: 'SECURE',
+    classifiedClass: 'Normal (Baseline Flow)',
+    confidence: 99.4,
+    probDDoS: 0.2,
+    probSQLi: 0.1,
+    probMITM: 0.3,
+    probScan: 0.0,
+    quarantined: false
+  },
+
+  network: {
+    rssi: -54,
+    ip: '10.140.96.x',
+    esp32Connected: false,
+    seq: 0
+  },
+
+  history: {
+    maxPoints: 20,
+    labels: [],
+    currents: [],
+    flameFlags: [],
+    packetRates: []
+  },
+
+  alerts: []
+};
+
+// Seed initial history buffers
+const initNow = new Date();
+for (let i = 19; i >= 0; i--) {
+  const t = new Date(initNow.getTime() - i * 1000);
+  state.history.labels.push(t.toTimeString().split(' ')[0]);
+  state.history.currents.push(0.45 + Math.random() * 0.06);
+  state.history.flameFlags.push(0);
+  state.history.packetRates.push(38 + Math.floor(Math.random() * 10));
+}
+
+state.alerts = [
+  {
+    id: 1,
+    time: new Date(Date.now() - 60000).toTimeString().split(' ')[0],
+    domain: 'CYBER',
+    event: 'Edge-IIoTset Baseline Synced',
+    severity: 'INFO',
+    details: 'Traffic anomaly classifier online and monitoring telemetry payloads.'
+  },
+  {
+    id: 2,
+    time: new Date(Date.now() - 25000).toTimeString().split(' ')[0],
+    domain: 'SENSOR',
+    event: '3-Channel Hardware Initialized',
+    severity: 'INFO',
+    details: 'Flame DO (GPIO 27), ACS712 Current (GPIO 34), Active Buzzer (GPIO 26) ready.'
+  }
+];
+
+// ======================== CHART.JS SETUP ========================
+const chartCommonOptions = {
+  responsive: true,
+  maintainAspectRatio: false,
+  animation: { duration: 300 },
+  plugins: {
+    legend: { display: false },
+    tooltip: {
+      backgroundColor: 'rgba(15, 23, 42, 0.92)',
+      titleColor: '#e2e8f0',
+      bodyColor: '#94a3b8',
+      borderColor: 'rgba(51, 65, 85, 0.8)',
+      borderWidth: 1,
+      padding: 8,
+      cornerRadius: 6
+    }
+  },
+  scales: {
+    x: {
+      grid: { color: 'rgba(255, 255, 255, 0.05)' },
+      ticks: { color: '#64748b', font: { family: "'JetBrains Mono', monospace", size: 9 }, maxTicksLimit: 7 }
+    },
+    y: {
+      grid: { color: 'rgba(255, 255, 255, 0.05)' },
+      ticks: { color: '#64748b', font: { family: "'JetBrains Mono', monospace", size: 9 } }
+    }
+  }
+};
+
+const telemetryChart = new Chart(document.getElementById('telemetryChart').getContext('2d'), {
+  type: 'line',
+  data: {
+    labels: [...state.history.labels],
+    datasets: [
+      {
+        label: 'Current (A)',
+        data: [...state.history.currents],
+        borderColor: '#10b981',
+        backgroundColor: 'rgba(16, 185, 129, 0.12)',
+        borderWidth: 2,
+        tension: 0.35,
+        fill: true,
+        pointRadius: 0
+      },
+      {
+        label: 'Flame Alert (0/1)',
+        data: [...state.history.flameFlags],
+        borderColor: '#f43f5e',
+        backgroundColor: 'rgba(244, 63, 94, 0.12)',
+        borderWidth: 2,
+        stepped: true,
+        fill: true,
+        pointRadius: 0
+      }
+    ]
+  },
+  options: {
+    ...chartCommonOptions,
+    scales: {
+      ...chartCommonOptions.scales,
+      y: { ...chartCommonOptions.scales.y, min: 0, suggestedMax: 5 }
+    }
+  }
+});
+
+const currentChart = new Chart(document.getElementById('currentChart').getContext('2d'), {
+  type: 'bar',
+  data: {
+    labels: [...state.history.labels],
+    datasets: [{
+      label: 'ACS712 Current (A)',
+      data: [...state.history.currents],
+      backgroundColor: '#10b981',
+      borderRadius: 4
+    }]
+  },
+  options: {
+    ...chartCommonOptions,
+    scales: {
+      ...chartCommonOptions.scales,
+      y: { ...chartCommonOptions.scales.y, min: 0, suggestedMax: 5 }
+    }
+  }
+});
+
+const networkChart = new Chart(document.getElementById('networkChart').getContext('2d'), {
+  type: 'line',
+  data: {
+    labels: [...state.history.labels],
+    datasets: [{
+      label: 'Packets/sec',
+      data: [...state.history.packetRates],
+      borderColor: '#a855f7',
+      backgroundColor: 'rgba(168, 85, 247, 0.15)',
+      borderWidth: 2,
+      tension: 0.2,
+      fill: true,
+      pointRadius: 0
+    }]
+  },
+  options: {
+    ...chartCommonOptions,
+    scales: {
+      ...chartCommonOptions.scales,
+      y: { ...chartCommonOptions.scales.y, min: 0, suggestedMax: 100 }
+    }
+  }
+});
+
+// ======================== CHART PUSH HELPER ========================
+function pushHistorySample(current, flameDetected, packetRate) {
+  const timeStr = new Date().toTimeString().split(' ')[0];
+  const h = state.history;
+
+  h.labels.shift(); h.labels.push(timeStr);
+  h.currents.shift(); h.currents.push(current);
+  h.flameFlags.shift(); h.flameFlags.push(flameDetected ? 1 : 0);
+  h.packetRates.shift(); h.packetRates.push(packetRate);
+
+  telemetryChart.data.labels = h.labels;
+  telemetryChart.data.datasets[0].data = h.currents;
+  telemetryChart.data.datasets[1].data = h.flameFlags;
+  telemetryChart.update('none');
+
+  currentChart.data.labels = h.labels;
+  currentChart.data.datasets[0].data = h.currents;
+  currentChart.data.datasets[0].backgroundColor = h.currents.map(a =>
+    a >= state.thresholds.currentCrit ? '#ef4444' : (a >= state.thresholds.currentWarn ? '#f59e0b' : '#10b981')
+  );
+  currentChart.update('none');
+
+  networkChart.data.labels = h.labels;
+  networkChart.data.datasets[0].data = h.packetRates;
+  networkChart.update('none');
+}
+
+// ======================== UI RENDER LOGIC ========================
+function updateDashboardUI() {
+  const s = state.sensors;
+  const b = state.buzzer;
+  const c = state.cyber;
+  const th = state.thresholds;
+
+  // 1. Health Score
+  document.getElementById('metric-health').textContent = `${Math.round(s.healthScore)}%`;
+  const healthBar = document.getElementById('metric-health-bar');
+  const healthBadge = document.getElementById('metric-health-badge');
+  healthBar.style.width = `${Math.max(0, Math.min(100, s.healthScore))}%`;
+
+  if (s.healthScore >= 80) {
+    healthBadge.className = 'text-[10px] px-1.5 py-0.5 rounded bg-emerald-950 text-emerald-400 border border-emerald-800';
+    healthBadge.textContent = 'OPTIMAL';
+    healthBar.className = 'bg-emerald-500 h-full transition-all duration-500';
+  } else if (s.healthScore >= 50) {
+    healthBadge.className = 'text-[10px] px-1.5 py-0.5 rounded bg-amber-950 text-amber-400 border border-amber-800';
+    healthBadge.textContent = 'WARNING';
+    healthBar.className = 'bg-amber-500 h-full transition-all duration-500';
+  } else {
+    healthBadge.className = 'text-[10px] px-1.5 py-0.5 rounded bg-rose-950 text-rose-400 border border-rose-800';
+    healthBadge.textContent = 'CRITICAL';
+    healthBar.className = 'bg-rose-500 h-full transition-all duration-500';
+  }
+
+  // 2. Digital Flame Sensor (GPIO 27)
+  const flameValEl = document.getElementById('metric-flame-val');
+  const flameStateEl = document.getElementById('metric-flame-state');
+  const flameIcon = document.getElementById('metric-flame-icon');
+  const flameCard = document.getElementById('flame-kpi-card');
+  const flameBadgeText = document.getElementById('flame-badge-text');
+
+  if (s.flameDetected) {
+    flameValEl.textContent = 'FIRE!';
+    flameValEl.className = 'text-2xl lg:text-3xl font-extrabold text-rose-500 font-mono animate-pulse';
+    flameStateEl.textContent = 'FLAME DETECTED!';
+    flameStateEl.className = 'text-rose-400 font-bold';
+    flameIcon.className = 'w-4 h-4 text-rose-500';
+    flameCard.classList.add('critical-glow');
+    flameBadgeText.textContent = 'FIRE DETECTED!';
+    flameBadgeText.className = 'text-rose-400 font-mono';
+  } else {
+    flameValEl.textContent = 'CLEAR';
+    flameValEl.className = 'text-2xl lg:text-3xl font-extrabold text-emerald-400 font-mono';
+    flameStateEl.textContent = 'No Flame';
+    flameStateEl.className = 'text-emerald-400 font-semibold';
+    flameIcon.className = 'w-4 h-4 text-emerald-400';
+    flameCard.classList.remove('critical-glow');
+    flameBadgeText.textContent = 'CLEAR';
+    flameBadgeText.className = 'text-emerald-400 font-mono';
+  }
+  document.getElementById('metric-flame-zone').textContent = s.severityZone;
+  document.getElementById('metric-rul').textContent = `${s.rulHours.toLocaleString()} hrs`;
+
+  // 3. ACS712 Current
+  document.getElementById('metric-current').textContent = s.current.toFixed(2);
+  document.getElementById('metric-current-limit').textContent = `Crit: ${th.currentCrit}A`;
+  const currStateEl = document.getElementById('metric-current-state');
+  if (s.current >= th.currentCrit) {
+    currStateEl.textContent = 'OVERCURRENT!';
+    currStateEl.className = 'text-rose-400 font-bold';
+  } else if (s.current >= th.currentWarn) {
+    currStateEl.textContent = 'Elevated';
+    currStateEl.className = 'text-amber-400 font-semibold';
+  } else {
+    currStateEl.textContent = 'Normal';
+    currStateEl.className = 'text-emerald-400 font-semibold';
+  }
+
+  // 4. Active Buzzer KPI & Controls
+  const buzzerStatusEl = document.getElementById('metric-buzzer-status');
+  const buzzerIcon = document.getElementById('metric-buzzer-icon');
+  const buzzerCard = document.getElementById('buzzer-kpi-card');
+  const buzzerReasonEl = document.getElementById('metric-buzzer-reason');
+
+  buzzerReasonEl.textContent = `Reason: ${b.reason}`;
+  document.getElementById('buzzer-mode-badge').textContent = `MODE: ${b.mode}`;
+  document.getElementById('buzzer-mute-text').textContent = b.muted ? 'Unmute Buzzer' : 'Mute Buzzer';
+  document.getElementById('header-mute-label').textContent = b.muted ? 'UNMUTE' : 'MUTE BUZZER';
+  document.getElementById('buzzer-force-text').textContent = b.mode === 'MANUAL_ON' ? 'Force OFF' : 'Force ON';
+
+  if (b.muted) {
+    buzzerStatusEl.textContent = 'MUTED';
+    buzzerStatusEl.className = 'text-xl lg:text-2xl font-extrabold text-amber-400 font-mono';
+    buzzerIcon.className = 'w-4 h-4 text-amber-400';
+    buzzerCard.classList.remove('critical-glow');
+  } else if (b.active) {
+    buzzerStatusEl.textContent = 'SOUNDING';
+    buzzerStatusEl.className = 'text-xl lg:text-2xl font-extrabold text-rose-500 font-mono animate-pulse';
+    buzzerIcon.className = 'w-4 h-4 text-rose-500';
+    buzzerCard.classList.add('critical-glow');
+  } else {
+    buzzerStatusEl.textContent = 'STANDBY';
+    buzzerStatusEl.className = 'text-xl lg:text-2xl font-extrabold text-emerald-400 font-mono';
+    buzzerIcon.className = 'w-4 h-4 text-emerald-400';
+    buzzerCard.classList.remove('critical-glow');
+  }
+
+  // 5. Fault Risk Matrix
+  document.getElementById('prob-flame').textContent = `${s.probFlame.toFixed(1)}%`;
+  document.getElementById('bar-flame').style.width = `${s.probFlame}%`;
+  document.getElementById('prob-current').textContent = `${s.probOvercurrent.toFixed(1)}%`;
+  document.getElementById('bar-current').style.width = `${s.probOvercurrent}%`;
+  document.getElementById('pdm-action-recommendation').textContent = s.actionRecommendation;
+
+  const diagBadge = document.getElementById('diagnostic-ml-badge');
+  if (s.probFlame >= 60 || s.probOvercurrent >= 60) {
+    diagBadge.className = 'text-[10px] px-1.5 py-0.5 rounded bg-rose-950 text-rose-400 border border-rose-800';
+    diagBadge.textContent = 'ALARM';
+  } else if (s.probOvercurrent >= 30) {
+    diagBadge.className = 'text-[10px] px-1.5 py-0.5 rounded bg-amber-950 text-amber-400 border border-amber-800';
+    diagBadge.textContent = 'WARNING';
+  } else {
+    diagBadge.className = 'text-[10px] px-1.5 py-0.5 rounded bg-emerald-950 text-emerald-400 border border-emerald-800';
+    diagBadge.textContent = 'HEALTHY';
+  }
+
+  // 6. Cyber Threat Center
+  const threatLevelEl = document.getElementById('metric-threat-level');
+  const threatIcon = document.getElementById('metric-threat-icon');
+  const threatBadge = document.getElementById('threat-badge');
+  const classifiedAttackName = document.getElementById('classified-attack-name');
+
+  threatLevelEl.textContent = c.threatLevel;
+  document.getElementById('metric-threat-detail').textContent = c.classifiedClass;
+  classifiedAttackName.textContent = c.classifiedClass;
+  document.getElementById('threat-confidence').textContent = `${c.confidence.toFixed(1)}%`;
+  document.getElementById('packet-rate-val').textContent = `${c.packetRate.toLocaleString()} pps`;
+
+  if (c.threatLevel === 'CRITICAL THREAT') {
+    threatLevelEl.className = 'text-xl lg:text-2xl font-extrabold text-rose-500 font-mono animate-pulse';
+    threatIcon.className = 'w-4 h-4 text-rose-500';
+    threatBadge.className = 'px-2 py-0.5 rounded text-[11px] font-semibold bg-rose-950 text-rose-400 border border-rose-800';
+    threatBadge.textContent = 'ATTACK DETECTED';
+    classifiedAttackName.className = 'text-rose-400 font-bold';
+  } else if (c.threatLevel === 'WARNING') {
+    threatLevelEl.className = 'text-xl lg:text-2xl font-extrabold text-amber-400 font-mono';
+    threatIcon.className = 'w-4 h-4 text-amber-400';
+    threatBadge.className = 'px-2 py-0.5 rounded text-[11px] font-semibold bg-amber-950 text-amber-400 border border-amber-800';
+    threatBadge.textContent = 'SUSPICIOUS';
+    classifiedAttackName.className = 'text-amber-400 font-semibold';
+  } else {
+    threatLevelEl.className = 'text-xl lg:text-2xl font-extrabold text-emerald-400 font-mono';
+    threatIcon.className = 'w-4 h-4 text-emerald-400';
+    threatBadge.className = 'px-2 py-0.5 rounded text-[11px] font-semibold bg-emerald-950 text-emerald-400 border border-emerald-800';
+    threatBadge.textContent = 'NORMAL_TRAFFIC';
+    classifiedAttackName.className = 'text-emerald-400';
+  }
+
+  document.getElementById('prob-ddos').textContent = `${c.probDDoS.toFixed(1)}%`;
+  document.getElementById('bar-ddos').style.width = `${c.probDDoS}%`;
+  document.getElementById('prob-sqli').textContent = `${c.probSQLi.toFixed(1)}%`;
+  document.getElementById('bar-sqli').style.width = `${c.probSQLi}%`;
+  document.getElementById('prob-mitm').textContent = `${c.probMITM.toFixed(1)}%`;
+  document.getElementById('bar-mitm').style.width = `${c.probMITM}%`;
+  document.getElementById('prob-scan').textContent = `${c.probScan.toFixed(1)}%`;
+  document.getElementById('bar-scan').style.width = `${c.probScan}%`;
+
+  // 7. ESP32 Network Card & Local IP Web Link
+  document.getElementById('esp-ip').textContent = state.network.ip || '0.0.0.0';
+  document.getElementById('esp-rssi').textContent = `${state.network.rssi || -60} dBm`;
+  const espBadge = document.getElementById('esp-link-badge');
+  const espLink = document.getElementById('esp-local-web-link');
+
+  if (state.mode === 'live') {
+    if (state.network.esp32Connected && state.network.ip && state.network.ip !== '0.0.0.0') {
+      espBadge.textContent = 'ESP32: LIVE';
+      espBadge.className = 'text-emerald-400 font-mono font-semibold';
+      espLink.href = `http://${state.network.ip}/`;
+      espLink.classList.remove('hidden');
+    } else {
+      espBadge.textContent = 'ESP32: Waiting';
+      espBadge.className = 'text-amber-400 font-mono';
+      espLink.classList.add('hidden');
+    }
+  } else {
+    espBadge.textContent = 'ESP32: Sim';
+    espBadge.className = 'text-slate-400 font-mono';
+    espLink.classList.add('hidden');
+  }
+
+  // 8. Critical Banner
+  const banner = document.getElementById('critical-alert-banner');
+  if (c.threatLevel === 'CRITICAL THREAT' || s.healthScore < 50 || b.active) {
+    banner.classList.remove('hidden');
+    if (c.threatLevel === 'CRITICAL THREAT') {
+      document.getElementById('banner-alert-title').textContent = `CRITICAL CYBER THREAT: ${c.classifiedClass.toUpperCase()}`;
+      document.getElementById('banner-alert-desc').textContent = `Edge-IIoTset detected anomalous traffic (${c.packetRate.toLocaleString()} pps).`;
+    } else {
+      document.getElementById('banner-alert-title').textContent = `ACTIVE BUZZER ALARM: ${b.reason.toUpperCase()}`;
+      document.getElementById('banner-alert-desc').textContent = `Flame: ${s.flameDetected ? 'FIRE DETECTED!' : 'CLEAR'} · Current: ${s.current.toFixed(2)}A`;
+    }
+  } else {
+    banner.classList.add('hidden');
+  }
+
+  renderAlertTable();
+}
+
+function renderAlertTable() {
+  const tbody = document.getElementById('alert-table-body');
+  tbody.innerHTML = '';
+
+  state.alerts.slice(0, 8).forEach(alert => {
+    const tr = document.createElement('tr');
+    tr.className = 'hover:bg-slate-800/40 transition';
+
+    const domainBadge = alert.domain === 'CYBER'
+      ? '<span class="px-1.5 py-0.5 rounded bg-purple-950 text-purple-400 border border-purple-800 text-[10px]">CYBER</span>'
+      : '<span class="px-1.5 py-0.5 rounded bg-cyan-950 text-cyan-400 border border-cyan-800 text-[10px]">SENSOR</span>';
+
+    const sevBadge = alert.severity === 'CRITICAL'
+      ? '<span class="text-rose-400 font-bold">CRITICAL</span>'
+      : alert.severity === 'WARNING'
+        ? '<span class="text-amber-400 font-semibold">WARNING</span>'
+        : '<span class="text-emerald-400">INFO</span>';
+
+    tr.innerHTML = `
+      <td class="py-2.5 px-4 text-slate-400 text-[11px]">${alert.time}</td>
+      <td class="py-2.5 px-4">${domainBadge}</td>
+      <td class="py-2.5 px-4 font-semibold text-slate-200">${alert.event}</td>
+      <td class="py-2.5 px-4">${sevBadge}</td>
+      <td class="py-2.5 px-4 text-slate-300 font-sans text-xs">${alert.details}</td>
+      <td class="py-2.5 px-4 text-right">
+        <button onclick="ackAlert(${alert.id})" class="text-[10px] px-2 py-0.5 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded border border-slate-700">Ack</button>
+      </td>
+    `;
+    tbody.appendChild(tr);
+  });
+}
+
+window.ackAlert = function(id) {
+  state.alerts = state.alerts.filter(a => a.id !== id);
+  renderAlertTable();
+};
+
+function addAlert(domain, event, severity, details) {
+  state.alerts.unshift({
+    id: Date.now() + Math.random(),
+    time: new Date().toTimeString().split(' ')[0],
+    domain,
+    event,
+    severity,
+    details
+  });
+  if (state.alerts.length > 25) state.alerts.pop();
+  renderAlertTable();
+}
+
+// ======================== SIMULATION ENGINE ========================
+function evaluateLocalSimHealth() {
+  const s = state.sensors;
+  const th = state.thresholds;
+  let penalty = 0;
+
+  if (s.flameDetected) {
+    penalty += 65;
+    s.flameStatus = 'FIRE ALERT';
+    s.probFlame = 99.0;
+  } else {
+    s.flameStatus = 'Clear';
+    s.probFlame = 2.0;
+  }
+
+  if (s.current >= th.currentCrit) penalty += 38;
+  else if (s.current >= th.currentWarn) penalty += 18;
+
+  s.healthScore = Math.max(5, 100 - penalty);
+  s.rulHours = Math.round(Math.max(10, Math.pow(s.healthScore / 100, 1.6) * 1500));
+  s.probOvercurrent = Math.min(100, Math.max(1.5, Math.pow(s.current / Math.max(0.5, th.currentCrit), 1.8) * 85));
+
+  if (s.flameDetected || s.current >= th.currentCrit || s.healthScore < 45) s.severityZone = 'Zone D (Critical)';
+  else if (s.current >= th.currentWarn || s.healthScore < 70) s.severityZone = 'Zone C (Warning)';
+  else if (s.healthScore < 90) s.severityZone = 'Zone B (Elevated)';
+  else s.severityZone = 'Zone A (Normal)';
+
+  const b = state.buzzer;
+  if (b.mode !== 'MANUAL_ON' && b.mode !== 'TEST') {
+    if (s.flameDetected) {
+      b.active = !b.muted;
+      b.reason = 'CRITICAL: Flame Detected!';
+    } else if (s.current >= th.currentCrit) {
+      b.active = !b.muted;
+      b.reason = `Overcurrent Surge (${s.current.toFixed(2)}A)`;
+    } else if (s.current >= th.currentWarn) {
+      b.active = !b.muted;
+      b.reason = `Elevated Current (${s.current.toFixed(2)}A)`;
+    } else {
+      b.active = false;
+      b.reason = 'Standby';
+    }
+  }
+}
+
+function applyScenario(scenarioName) {
+  state.activeScenario = scenarioName;
+  document.querySelectorAll('.scenario-btn').forEach(btn => {
+    btn.classList.toggle('ring-2', btn.getAttribute('data-scenario') === scenarioName);
+    btn.classList.toggle('ring-cyan-500', btn.getAttribute('data-scenario') === scenarioName);
+  });
+
+  state.buzzer.muted = false;
+  state.buzzer.mode = 'AUTO';
+
+  switch (scenarioName) {
+    case 'normal':
+      state.sensors.flameDetected = false;
+      state.sensors.current = 0.48;
+      state.sensors.actionRecommendation = 'All 3 hardware channels operating normally';
+      state.cyber = { packetRate: 42, threatLevel: 'SECURE', classifiedClass: 'Normal (Baseline Flow)', confidence: 99.4, probDDoS: 0.2, probSQLi: 0.1, probMITM: 0.3, probScan: 0.0, quarantined: false };
+      addAlert('SENSOR', 'Baseline Restored', 'INFO', 'Flame sensor clear, ACS712 normal, and buzzer on standby.');
+      break;
+    case 'flame-alert':
+      state.sensors.flameDetected = true;
+      state.sensors.actionRecommendation = 'CRITICAL: Flame detected on GPIO 27! Disconnect power & activate suppression';
+      addAlert('SENSOR', 'Flame Detected (GPIO 27)', 'CRITICAL', 'Digital flame sensor DO pulled LOW. Active buzzer sounding.');
+      break;
+    case 'current-surge':
+      state.sensors.flameDetected = false;
+      state.sensors.current = 4.15;
+      state.sensors.actionRecommendation = 'CRITICAL: Overcurrent surge on ACS712! Check for short circuit or overload';
+      addAlert('SENSOR', 'ACS712 Overcurrent Surge', 'CRITICAL', 'Load current spiked to 4.15A (exceeds 3.5A threshold). Buzzer activated.');
+      break;
+    case 'ddos-flood':
+      state.cyber = { packetRate: 84500, threatLevel: 'CRITICAL THREAT', classifiedClass: 'Edge-IIoTset: DDoS_UDP_Flood', confidence: 99.8, probDDoS: 98.9, probSQLi: 0.1, probMITM: 0.2, probScan: 0.8, quarantined: false };
+      addAlert('CYBER', 'DDoS Volumetric Flood', 'CRITICAL', 'Edge-IIoTset detected 84,500 pps attack traffic.');
+      break;
+    case 'mitm-injection':
+      state.cyber = { packetRate: 210, threatLevel: 'CRITICAL THREAT', classifiedClass: 'Edge-IIoTset: MITM_ARP_Spoofing', confidence: 97.4, probDDoS: 0.4, probSQLi: 2.1, probMITM: 96.2, probScan: 1.3, quarantined: false };
+      addAlert('CYBER', 'MITM ARP Spoofing', 'CRITICAL', 'Suspicious ARP spoofing detected between ESP32 and backend gateway.');
+      break;
+  }
+
+  evaluateLocalSimHealth();
+  updateDashboardUI();
+}
+
+function simulateTick() {
+  if (state.mode !== 'simulation') return;
+  const s = state.sensors;
+
+  if (state.activeScenario === 'normal') {
+    s.flameDetected = false;
+    s.current = Math.max(0.2, 0.48 + (Math.random() - 0.5) * 0.06);
+  } else if (state.activeScenario === 'current-surge') {
+    s.current = 4.0 + (Math.random() - 0.5) * 0.3;
+  }
+
+  evaluateLocalSimHealth();
+  pushHistorySample(
+    s.current,
+    s.flameDetected,
+    Math.max(0, state.cyber.packetRate + (Math.random() - 0.5) * 8)
+  );
+  updateDashboardUI();
+}
+setInterval(simulateTick, 1000);
+
+// ======================== BACKEND CONTROL DISPATCH ========================
+async function sendControlToBackend(command, thresholds = null) {
+  if (state.mode !== 'live') return;
+  const host = window.location.host || 'localhost:8080';
+  const proto = window.location.protocol.startsWith('http') ? window.location.protocol : 'http:';
+  try {
+    await fetch(`${proto}//${host}/api/control`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ command, thresholds })
+    });
+  } catch (e) {
+    console.warn('Control POST failed:', e);
+  }
+}
+
+function handleMuteToggle() {
+  state.buzzer.muted = !state.buzzer.muted;
+  if (state.buzzer.muted) {
+    state.buzzer.active = false;
+    state.buzzer.mode = 'MUTED';
+    sendControlToBackend('BUZZER_MUTE');
+    addAlert('SENSOR', 'Buzzer Muted', 'WARNING', 'Operator silenced active buzzer alarm.');
+  } else {
+    state.buzzer.mode = 'AUTO';
+    sendControlToBackend('BUZZER_UNMUTE');
+    addAlert('SENSOR', 'Buzzer Unmuted', 'INFO', 'Automatic buzzer monitoring resumed.');
+  }
+  updateDashboardUI();
+}
+
+// ======================== EVENT LISTENERS ========================
+document.querySelectorAll('.scenario-btn').forEach(btn => {
+  btn.addEventListener('click', () => applyScenario(btn.getAttribute('data-scenario')));
+});
+
+document.getElementById('buzzer-test-btn').addEventListener('click', () => {
+  state.buzzer.muted = false;
+  state.buzzer.active = true;
+  state.buzzer.mode = 'TEST';
+  state.buzzer.reason = 'Manual Buzzer Test';
+  sendControlToBackend('BUZZER_TEST');
+  addAlert('SENSOR', 'Buzzer Test Triggered', 'INFO', 'Dispatched 1.5s test beep to ESP32 GPIO 26.');
+  updateDashboardUI();
+  setTimeout(() => {
+    if (state.mode === 'simulation' && state.buzzer.mode === 'TEST') {
+      state.buzzer.mode = 'AUTO';
+      evaluateLocalSimHealth();
+      updateDashboardUI();
+    }
+  }, 1600);
+});
+
+document.getElementById('buzzer-force-btn').addEventListener('click', () => {
+  if (state.buzzer.mode === 'MANUAL_ON') {
+    state.buzzer.mode = 'AUTO';
+    state.buzzer.active = false;
+    sendControlToBackend('BUZZER_OFF');
+    addAlert('SENSOR', 'Buzzer Manual Override Cleared', 'INFO', 'Returned buzzer to automatic sensor mode.');
+  } else {
+    state.buzzer.muted = false;
+    state.buzzer.mode = 'MANUAL_ON';
+    state.buzzer.active = true;
+    state.buzzer.reason = 'Manual Operator Override';
+    sendControlToBackend('BUZZER_ON');
+    addAlert('SENSOR', 'Buzzer Forced ON', 'WARNING', 'Operator manually energized buzzer alarm.');
+  }
+  updateDashboardUI();
+});
+
+document.getElementById('buzzer-mute-btn').addEventListener('click', handleMuteToggle);
+document.getElementById('header-mute-btn').addEventListener('click', handleMuteToggle);
+document.getElementById('banner-mute-btn').addEventListener('click', () => {
+  if (!state.buzzer.muted) handleMuteToggle();
+});
+
+function resetAlarmState() {
+  state.buzzer.muted = false;
+  state.buzzer.active = false;
+  state.buzzer.mode = 'AUTO';
+  state.buzzer.reason = 'Standby';
+  sendControlToBackend('RESET_ALARM');
+  if (state.mode === 'simulation') applyScenario('normal');
+  else updateDashboardUI();
+}
+document.getElementById('buzzer-reset-btn').addEventListener('click', resetAlarmState);
+document.getElementById('banner-reset-btn').addEventListener('click', resetAlarmState);
+
+document.getElementById('apply-thresholds-btn').addEventListener('click', () => {
+  state.thresholds.currentWarn = parseFloat(document.getElementById('th-curr-warn').value) || 2.5;
+  state.thresholds.currentCrit = parseFloat(document.getElementById('th-curr-crit').value) || 3.5;
+  sendControlToBackend('UPDATE_THRESHOLDS', state.thresholds);
+  addAlert('SENSOR', 'Thresholds Updated', 'INFO', `Current Warn >= ${state.thresholds.currentWarn}A, Crit >= ${state.thresholds.currentCrit}A`);
+  updateDashboardUI();
+});
+
+document.getElementById('quarantine-btn').addEventListener('click', () => {
+  state.cyber = { packetRate: 42, threatLevel: 'SECURE', classifiedClass: 'Normal (Baseline Flow)', confidence: 99.4, probDDoS: 0.1, probSQLi: 0.1, probMITM: 0.1, probScan: 0.0, quarantined: true };
+  sendControlToBackend('QUARANTINE_IP');
+  addAlert('CYBER', 'SDN IP Quarantine Enforced', 'INFO', 'Malicious source traffic blocked and baseline restored.');
+  updateDashboardUI();
+});
+
+document.getElementById('mqtt-sanitize-btn').addEventListener('click', () => {
+  sendControlToBackend('SANITIZE_MQTT');
+  addAlert('CYBER', 'Telemetry Link Sanitized', 'INFO', 'Authentication tokens & payload schema re-verified.');
+  updateDashboardUI();
+});
+
+document.getElementById('clear-alerts-btn').addEventListener('click', () => {
+  state.alerts = [];
+  renderAlertTable();
+});
+
+document.getElementById('banner-dismiss-btn').addEventListener('click', () => {
+  document.getElementById('critical-alert-banner').classList.add('hidden');
+});
+
+// ======================== MODE TOGGLE & WEBSOCKET ========================
+const simBtn = document.getElementById('mode-sim-btn');
+const liveBtn = document.getElementById('mode-live-btn');
+const connStatus = document.getElementById('conn-status');
+const connIndicator = document.getElementById('conn-indicator');
+let socket = null;
+
+simBtn.addEventListener('click', () => {
+  state.mode = 'simulation';
+  if (socket) { socket.close(); socket = null; }
+  simBtn.className = 'px-2.5 py-1 rounded-md font-medium bg-cyan-600 text-white shadow-sm transition';
+  liveBtn.className = 'px-2.5 py-1 rounded-md font-medium text-slate-400 hover:text-white transition';
+  connStatus.textContent = 'Simulator Active';
+  connStatus.className = 'font-medium text-emerald-400';
+  connIndicator.className = 'w-2.5 h-2.5 rounded-full bg-emerald-500 animate-pulse';
+  document.getElementById('sim-scenario-bar').classList.remove('hidden');
+  updateDashboardUI();
+});
+
+liveBtn.addEventListener('click', () => {
+  state.mode = 'live';
+  liveBtn.className = 'px-2.5 py-1 rounded-md font-medium bg-indigo-600 text-white shadow-sm transition';
+  simBtn.className = 'px-2.5 py-1 rounded-md font-medium text-slate-400 hover:text-white transition';
+  connStatus.textContent = 'Connecting Backend...';
+  connStatus.className = 'font-medium text-amber-400';
+  connIndicator.className = 'w-2.5 h-2.5 rounded-full bg-amber-500 animate-pulse';
+  document.getElementById('sim-scenario-bar').classList.add('hidden');
+  connectToBackendWebSocket();
+});
+
+function connectToBackendWebSocket() {
+  const host = window.location.host || 'localhost:8080';
+  const wsProto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+  const wsUrl = `${wsProto}//${host}/ws`;
+
+  try {
+    if (socket) socket.close();
+    socket = new WebSocket(wsUrl);
+
+    socket.onopen = () => {
+      connStatus.textContent = 'Backend Live (WS)';
+      connStatus.className = 'font-medium text-cyan-400';
+      connIndicator.className = 'w-2.5 h-2.5 rounded-full bg-cyan-500 animate-pulse';
+      addAlert('CYBER', 'WebSocket Link Established', 'INFO', `Streaming live from ${wsUrl}`);
+    };
+
+    socket.onmessage = (event) => {
+      try {
+        const payload = JSON.parse(event.data);
+        if (payload.sensors) Object.assign(state.sensors, payload.sensors);
+        if (payload.buzzer) Object.assign(state.buzzer, payload.buzzer);
+        if (payload.thresholds) Object.assign(state.thresholds, payload.thresholds);
+        if (payload.cyber) Object.assign(state.cyber, payload.cyber);
+        if (payload.network) Object.assign(state.network, payload.network);
+
+        pushHistorySample(
+          state.sensors.current,
+          state.sensors.flameDetected,
+          state.cyber.packetRate
+        );
+        updateDashboardUI();
+      } catch (e) {
+        console.error('Error parsing backend payload:', e);
+      }
+    };
+
+    socket.onerror = () => {
+      connStatus.textContent = 'Backend Offline';
+      connStatus.className = 'font-medium text-rose-400';
+      connIndicator.className = 'w-2.5 h-2.5 rounded-full bg-rose-500';
+    };
+
+    socket.onclose = () => {
+      if (state.mode === 'live') {
+        connStatus.textContent = 'Backend Offline';
+        connStatus.className = 'font-medium text-rose-400';
+        connIndicator.className = 'w-2.5 h-2.5 rounded-full bg-rose-500';
+      }
+    };
+  } catch (err) {
+    console.warn('WebSocket error:', err);
+  }
+}
+
+if (window.location.protocol.startsWith('http')) {
+  liveBtn.click();
+} else {
+  applyScenario('normal');
+  updateDashboardUI();
+}
